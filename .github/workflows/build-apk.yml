@@ -1,0 +1,187 @@
+name: Build Master Bot APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Prepare Android test project
+        run: |
+          mkdir -p app/src/main/java/org/masterbot/test app/src/main/res/xml app/src/main/res/values
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          rootProject.name = 'MasterBot'
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'org.masterbot.test'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'org.masterbot.test'
+                  minSdk 30
+                  targetSdk 34
+                  versionCode 3
+                  versionName '0.3-test'
+              }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="Master Bot 0.3 Test" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+              <service android:name=".BotService" android:label="Master Bot — тест" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true">
+                <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+                <meta-data android:name="android.accessibilityservice" android:resource="@xml/bot_service"/>
+              </service>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <resources><string name="service_description">По команде пользователя проверяет захват экрана и тестовое нажатие. Не отправляет снимки, не читает пароли, не играет автоматически.</string></resources>
+          EOF
+          cat > app/src/main/res/xml/bot_service.xml <<'EOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:description="@string/service_description"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:notificationTimeout="100"
+              android:canPerformGestures="true"
+              android:canTakeScreenshot="true"
+              android:canRetrieveWindowContent="false"/>
+          EOF
+          cat > app/src/main/java/org/masterbot/test/MainActivity.java <<'EOF'
+          package org.masterbot.test;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.content.Intent;
+          import android.provider.Settings;
+          import android.widget.*;
+          import android.view.View;
+          public class MainActivity extends Activity {
+              TextView status;
+              Button target;
+              void line(LinearLayout l,String s){TextView t=new TextView(this); t.setText(s); t.setTextSize(17); l.addView(t);}
+              Button button(LinearLayout l,String s,View.OnClickListener f){Button b=new Button(this);b.setText(s);b.setOnClickListener(f);l.addView(b,new LinearLayout.LayoutParams(-1,-2));return b;}
+              @Override public void onCreate(Bundle b){
+                  super.onCreate(b);
+                  LinearLayout l=new LinearLayout(this);l.setOrientation(1);l.setPadding(24,32,24,24);
+                  ScrollView sc=new ScrollView(this);sc.addView(l);setContentView(sc);
+                  line(l,"Master Bot 0.3 — технический тест");
+                  line(l,"Android 11+. Это проверка двух функций, не решение 20 уровней. Снимки не сохраняются и не отправляются.");
+                  status=new TextView(this);l.addView(status);
+                  button(l,"1. Разрешить спец. возможности",v->startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+                  target=button(l,"Цель для теста нажатия",v->{target.setText("Нажатие получено!");});
+                  button(l,"2. Проверить автоматическое нажатие",v->{
+                      BotService s=BotService.instance;
+                      if(s==null){status.setText("Сначала включи службу Master Bot.");return;}
+                      target.setText("Цель для теста нажатия");
+                      int[] xy=new int[2];target.getLocationOnScreen(xy);
+                      s.tap(xy[0]+target.getWidth()/2f,xy[1]+target.getHeight()/2f);
+                  });
+                  button(l,"3. Показать кнопку проверки экрана",v->{
+                      BotService s=BotService.instance;
+                      if(s==null){status.setText("Сначала включи службу Master Bot.");return;}
+                      s.showOverlay();status.setText("Открой игру и нажми СКАН. Кнопка × закрывает панель.");
+                  });
+                  button(l,"Стоп — выключить службу",v->{
+                      BotService s=BotService.instance;
+                      if(s!=null){s.hideOverlay();s.disableSelf();}
+                      status.setText("Служба остановлена.");
+                  });
+              }
+              @Override protected void onResume(){super.onResume();if(status!=null)status.setText(BotService.instance==null?"Служба выключена":"Служба подключена");}
+          }
+          EOF
+          cat > app/src/main/java/org/masterbot/test/BotService.java <<'EOF'
+          package org.masterbot.test;
+          import android.accessibilityservice.AccessibilityService;
+          import android.accessibilityservice.GestureDescription;
+          import android.graphics.Bitmap;
+          import android.graphics.Path;
+          import android.graphics.PixelFormat;
+          import android.hardware.HardwareBuffer;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.*;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.widget.*;
+          public class BotService extends AccessibilityService {
+              static BotService instance;
+              WindowManager wm;
+              LinearLayout overlay;
+              final Handler h=new Handler(Looper.getMainLooper());
+              boolean busy;
+              @Override protected void onServiceConnected(){instance=this;wm=getSystemService(WindowManager.class);}
+              @Override public void onAccessibilityEvent(AccessibilityEvent e){}
+              @Override public void onInterrupt(){}
+              @Override public void onDestroy(){hideOverlay();h.removeCallbacksAndMessages(null);if(instance==this)instance=null;super.onDestroy();}
+              void toast(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
+              void tap(float x,float y){
+                  Path p=new Path();p.moveTo(x,y);
+                  GestureDescription g=new GestureDescription.Builder().addStroke(new GestureDescription.StrokeDescription(p,0,80)).build();
+                  if(!dispatchGesture(g,new GestureResultCallback(){
+                      @Override public void onCompleted(GestureDescription d){toast("Тестовый жест выполнен");}
+                      @Override public void onCancelled(GestureDescription d){toast("Тестовый жест отменён");}
+                  },h))toast("Не удалось запустить жест");
+              }
+              void showOverlay(){
+                  if(overlay!=null||busy||wm==null)return;
+                  LinearLayout panel=new LinearLayout(this);
+                  Button scan=new Button(this);scan.setText("СКАН");
+                  Button stop=new Button(this);stop.setText("×");
+                  panel.addView(scan);panel.addView(stop);
+                  WindowManager.LayoutParams lp=new WindowManager.LayoutParams(-2,-2,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,PixelFormat.TRANSLUCENT);
+                  lp.gravity=Gravity.TOP|Gravity.END;lp.y=100;
+                  try{wm.addView(panel,lp);overlay=panel;}catch(RuntimeException e){toast("Панель не открылась");return;}
+                  scan.setOnClickListener(v->capture());
+                  stop.setOnClickListener(v->hideOverlay());
+              }
+              void hideOverlay(){if(overlay!=null){try{wm.removeView(overlay);}catch(RuntimeException ignored){}overlay=null;}}
+              void capture(){
+                  if(busy)return;busy=true;hideOverlay();
+                  h.postDelayed(()->{
+                      if(instance!=this)return;
+                      try{
+                          takeScreenshot(Display.DEFAULT_DISPLAY,getMainExecutor(),new TakeScreenshotCallback(){
+                              @Override public void onSuccess(ScreenshotResult r){
+                                  HardwareBuffer buf=r.getHardwareBuffer();
+                                  Bitmap bmp=null;String msg;
+                                  try{
+                                      bmp=Bitmap.wrapHardwareBuffer(buf,r.getColorSpace());
+                                      msg=bmp==null?"Снимок недоступен":"Экран считан: "+bmp.getWidth()+" × "+bmp.getHeight();
+                                  }catch(RuntimeException e){msg="Ошибка обработки снимка";}
+                                  finally{if(bmp!=null)bmp.recycle();buf.close();}
+                                  busy=false;if(instance==BotService.this){toast(msg);showOverlay();}
+                              }
+                              @Override public void onFailure(int code){busy=false;if(instance==BotService.this){toast("Захват не удался: "+code);showOverlay();}}
+                          });
+                      }catch(RuntimeException e){busy=false;toast("Захват экрана недоступен");showOverlay();}
+                  },350);
+              }
+          }
+          EOF
+      - name: Build debug APK
+        run: |
+          gradle --no-daemon :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk MasterBot-0.3-test.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MasterBot-0.3-test
+          path: MasterBot-0.3-test.apk
