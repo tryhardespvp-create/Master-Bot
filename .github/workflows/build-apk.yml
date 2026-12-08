@@ -35,14 +35,14 @@ jobs:
                   applicationId 'org.masterbot.test'
                   minSdk 30
                   targetSdk 34
-                  versionCode 3
-                  versionName '0.3-test'
+                  versionCode 4
+                  versionName '0.3.1-test'
               }
           }
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-            <application android:label="Master Bot 0.3 Test" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
+            <application android:label="Master Bot 0.3.1 Test" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
               </activity>
@@ -83,7 +83,7 @@ jobs:
                   super.onCreate(b);
                   LinearLayout l=new LinearLayout(this);l.setOrientation(1);l.setPadding(24,32,24,24);
                   ScrollView sc=new ScrollView(this);sc.addView(l);setContentView(sc);
-                  line(l,"Master Bot 0.3 — технический тест");
+                  line(l,"Master Bot 0.3.1 — технический тест");
                   line(l,"Android 11+. Это проверка двух функций, не решение 20 уровней. Снимки не сохраняются и не отправляются.");
                   status=new TextView(this);l.addView(status);
                   button(l,"1. Разрешить спец. возможности",v->startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
@@ -128,6 +128,8 @@ jobs:
               LinearLayout overlay;
               final Handler h=new Handler(Looper.getMainLooper());
               boolean busy;
+              int captureId;
+              String scanStatus="Нажми СКАН";
               @Override protected void onServiceConnected(){instance=this;wm=getSystemService(WindowManager.class);}
               @Override public void onAccessibilityEvent(AccessibilityEvent e){}
               @Override public void onInterrupt(){}
@@ -144,20 +146,31 @@ jobs:
               void showOverlay(){
                   if(overlay!=null||busy||wm==null)return;
                   LinearLayout panel=new LinearLayout(this);
+                  panel.setOrientation(LinearLayout.VERTICAL);
+                  panel.setBackgroundColor(0xE6222222);
+                  LinearLayout controls=new LinearLayout(this);
+                  TextView result=new TextView(this);
+                  result.setTextColor(0xFFFFFFFF);result.setTextSize(15);
+                  result.setPadding(12,5,12,8);result.setText(scanStatus);
                   Button scan=new Button(this);scan.setText("СКАН");
                   Button stop=new Button(this);stop.setText("×");
-                  panel.addView(scan);panel.addView(stop);
+                  controls.addView(scan);controls.addView(stop);panel.addView(controls);panel.addView(result);
                   WindowManager.LayoutParams lp=new WindowManager.LayoutParams(-2,-2,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,PixelFormat.TRANSLUCENT);
                   lp.gravity=Gravity.TOP|Gravity.END;lp.y=100;
                   try{wm.addView(panel,lp);overlay=panel;}catch(RuntimeException e){toast("Панель не открылась");return;}
                   scan.setOnClickListener(v->capture());
-                  stop.setOnClickListener(v->hideOverlay());
+                  stop.setOnClickListener(v->{captureId++;busy=false;hideOverlay();});
               }
               void hideOverlay(){if(overlay!=null){try{wm.removeView(overlay);}catch(RuntimeException ignored){}overlay=null;}}
+              void finishCapture(int id,String msg){
+                  if(instance!=this||!busy||id!=captureId)return;
+                  busy=false;scanStatus=msg;showOverlay();
+              }
               void capture(){
-                  if(busy)return;busy=true;hideOverlay();
+                  if(busy)return;busy=true;int id=++captureId;hideOverlay();
+                  h.postDelayed(()->finishCapture(id,"Нет ответа Android (8 с)"),8000);
                   h.postDelayed(()->{
-                      if(instance!=this)return;
+                      if(instance!=this||id!=captureId||!busy)return;
                       try{
                           takeScreenshot(Display.DEFAULT_DISPLAY,getMainExecutor(),new TakeScreenshotCallback(){
                               @Override public void onSuccess(ScreenshotResult r){
@@ -168,11 +181,11 @@ jobs:
                                       msg=bmp==null?"Снимок недоступен":"Экран считан: "+bmp.getWidth()+" × "+bmp.getHeight();
                                   }catch(RuntimeException e){msg="Ошибка обработки снимка";}
                                   finally{if(bmp!=null)bmp.recycle();buf.close();}
-                                  busy=false;if(instance==BotService.this){toast(msg);showOverlay();}
+                                  finishCapture(id,msg);
                               }
-                              @Override public void onFailure(int code){busy=false;if(instance==BotService.this){toast("Захват не удался: "+code);showOverlay();}}
+                              @Override public void onFailure(int code){finishCapture(id,"Ошибка захвата: "+code);}
                           });
-                      }catch(RuntimeException e){busy=false;toast("Захват экрана недоступен");showOverlay();}
+                      }catch(RuntimeException e){finishCapture(id,"Ошибка: "+e.getClass().getSimpleName());}
                   },350);
               }
           }
@@ -180,8 +193,8 @@ jobs:
       - name: Build debug APK
         run: |
           gradle --no-daemon :app:assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk MasterBot-0.3-test.apk
+          cp app/build/outputs/apk/debug/app-debug.apk MasterBot-0.3.1-test.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: MasterBot-0.3-test
-          path: MasterBot-0.3-test.apk
+          name: MasterBot-0.3.1-test
+          path: MasterBot-0.3.1-test.apk
